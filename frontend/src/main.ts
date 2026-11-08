@@ -3,35 +3,29 @@ import 'vuetify/styles'
 import '@mdi/font/css/materialdesignicons.css'
 import { createVuetify } from 'vuetify'
 import App from './App.vue'
+import { themes } from './theme'
 
-const tallerTheme = {
-  dark: false,
-  colors: {
-    background: '#EEF2F6',
-    surface: '#FFFFFF',
-    'surface-variant': '#E3E9EF',
-    primary: '#12557F',
-    'primary-darken-1': '#0D3E5E',
-    secondary: '#334155',
-    accent: '#E8710A',
-    'accent-darken-1': '#C25F07',
-    info: '#0369A1',
-    success: '#15803D',
-    warning: '#B45309',
-    error: '#B91C1C',
-  },
-}
+const guardado = localStorage.getItem('taller_tema')
+const solicitado = guardado === 'oscuro' ? 'tallerDark' : guardado === 'claro' ? 'tallerLight' : 'tallerLight'
+// Si el tema guardado no existe en el catálogo se usa el claro, para no dejar la app en blanco.
+const defaultTheme = solicitado in themes ? solicitado : 'tallerLight'
 
 createApp(App).use(createVuetify({
   theme: {
-    defaultTheme: 'taller',
-    themes: { taller: tallerTheme },
+    defaultTheme,
+    themes,
   },
   defaults: {
     VCard: { rounded: 'lg' },
-    VTextField: { variant: 'outlined', density: 'comfortable', color: 'primary' },
+    VSheet: { rounded: 'lg' },
+    VTextField: { variant: 'outlined', density: 'comfortable', color: 'primary', hideDetails: 'auto' },
     VTextarea: { variant: 'outlined', density: 'comfortable', color: 'primary' },
-    VSelect: { variant: 'outlined', density: 'comfortable', color: 'primary' },
+    VSelect: { variant: 'outlined', density: 'comfortable', color: 'primary', hideDetails: 'auto' },
+    VAutocomplete: { variant: 'outlined', density: 'comfortable', color: 'primary', hideDetails: 'auto' },
     VBtn: { rounded: 'lg' },
+    VChip: { rounded: 'lg' },
+    VAlert: { rounded: 'lg' },
+    VDialog: { scrollable: true },
+    VTooltip: { location: 'top' },
   },
 })).mount('#app')

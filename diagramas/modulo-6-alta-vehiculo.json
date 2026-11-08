@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Vehiculos - Registro libre y afiliacion a cliente",
+    "subtitle": "El vehiculo se registra sin cliente y se afilia despues desde el panel de clientes, uno a muchos",
+    "output": "diagramas/modulo-6-alta-vehiculo.html",
+    "quality_profile": "showcase"
+  },
+  "components": [
+    { "id": "staff", "type": "external", "label": "Administrador / Recepcion", "sublabel": "Usuario autorizado", "pos": [30, 330], "size": [190, 70] },
+    { "id": "panel", "type": "frontend", "label": "Alta de vehiculo", "sublabel": "Sin selector de cliente", "pos": [400, 330], "size": [200, 70] },
+    { "id": "auth", "type": "security", "label": "Autorizacion", "sublabel": "Token, rol y sucursal", "pos": [400, 140], "size": [200, 70] },
+    { "id": "api", "type": "backend", "label": "FastAPI", "sublabel": "POST y GET /vehicles", "pos": [800, 330], "size": [185, 70] },
+    { "id": "facade", "type": "backend", "label": "Facade de vehiculo", "sublabel": "VIN, placa, duplicados y transaccion", "pos": [1180, 330], "size": [215, 70] },
+    { "id": "vehicles", "type": "database", "label": "Vehiculos", "sublabel": "Puede existir sin cliente", "pos": [1550, 240], "size": [180, 70] },
+    { "id": "clients", "type": "database", "label": "Clientes", "sublabel": "Admiten muchos vehiculos", "pos": [1550, 420], "size": [180, 70] },
+    { "id": "foto", "type": "database", "label": "Imagen en disco", "sublabel": "uploads/vehiculos, hasta 15 MB", "pos": [1550, 580], "size": [180, 70] },
+    { "id": "audit", "type": "database", "label": "Bitacora", "sublabel": "CREATE, AFFILIATE y DETACH", "pos": [1180, 580], "size": [215, 70] },
+    { "id": "valid", "type": "backend", "label": "Reglas de validacion", "sublabel": "VIN de 17, placa, anio y kilometraje", "pos": [800, 580], "size": [200, 70] }
+  ],
+  "connections": [
+    { "from": "staff", "to": "panel", "label": "captura", "variant": "emphasis" },
+    { "from": "panel", "to": "api", "label": "envia datos y foto", "variant": "emphasis" },
+    { "from": "auth", "to": "api", "label": "exige rol autorizado", "variant": "security", "fromSide": "right", "toSide": "left" },
+    { "from": "api", "to": "facade", "label": "vehiculo validado" },
+    { "from": "facade", "to": "valid", "label": "aplica reglas", "fromSide": "bottom", "toSide": "right" },
+    { "from": "facade", "to": "vehicles", "label": "registra sin afiliacion" },
+    { "from": "facade", "to": "foto", "label": "guarda la imagen", "fromSide": "right", "toSide": "bottom" },
+    { "from": "facade", "to": "audit", "label": "publica CREATE", "fromSide": "bottom", "toSide": "right" },
+    { "from": "clients", "to": "vehicles", "label": "afilia o desvincula", "fromSide": "top", "toSide": "bottom" },
+    { "from": "api", "to": "panel", "label": "exito o error", "variant": "dashed", "fromSide": "bottom", "toSide": "bottom" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Cardinalidad", "items": ["Un vehiculo pertenece a un solo cliente", "Un cliente admite muchos vehiculos", "La afiliacion se hace desde el panel de clientes"] },
+    { "dot": "emerald", "title": "Reglas operativas", "items": ["Solo administrador y recepcion registran", "Sin duplicados por VIN, placa ni serie", "Quitar un vehiculo no lo elimina del taller"] },
+    { "dot": "rose", "title": "Auditoria", "items": ["Fecha, usuario y persona en cada alta", "AFFILIATE y DETACH quedan registrados"] }
+  ]
+}

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Documentación backend"
+  short_description: "Documenta contratos FastAPI, auditoría y pruebas"

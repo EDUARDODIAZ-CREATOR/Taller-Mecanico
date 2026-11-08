@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Módulo 4 - Alta de taller mecánico",
+    "subtitle": "Validación de RFC, duplicados, imagen en disco y ubicación INEGI con catálogo de Correos de México",
+    "output": "diagramas/modulo-4-alta-taller.html",
+    "quality_profile": "showcase"
+  },
+  "components": [
+    { "id": "staff", "type": "external", "label": "Administrador / Recepción", "sublabel": "Usuario autorizado", "pos": [30, 320], "size": [180, 70] },
+    { "id": "form", "type": "frontend", "label": "Formulario Vue", "sublabel": "Factory Method y foto 15 MB", "pos": [380, 320], "size": [200, 70] },
+    { "id": "api", "type": "backend", "label": "FastAPI", "sublabel": "POST /workshops", "pos": [770, 320], "size": [180, 70] },
+    { "id": "facade", "type": "backend", "label": "Facade de taller", "sublabel": "RFC, duplicados y transacción", "pos": [1140, 320], "size": [200, 70] },
+    { "id": "audit", "type": "database", "label": "Bitácora", "sublabel": "Fecha, actor y acción", "pos": [1520, 200], "size": [180, 70] },
+    { "id": "branches", "type": "database", "label": "Sucursal", "sublabel": "El taller es la sucursal", "pos": [1520, 320], "size": [180, 70] },
+    { "id": "foto", "type": "database", "label": "Imagen en disco", "sublabel": "uploads/talleres", "pos": [1520, 440], "size": [180, 70] },
+    { "id": "auth", "type": "security", "label": "Autorización", "sublabel": "Rol ADMINISTRADOR o RECEPCIONISTA", "pos": [380, 130], "size": [200, 70] },
+    { "id": "inegi", "type": "backend", "label": "Cascada INEGI", "sublabel": "Entidad, municipio y localidad", "pos": [380, 560], "size": [200, 70] },
+    { "id": "cp", "type": "database", "label": "Catálogo SEPOMEX", "sublabel": "144,261 códigos postales", "pos": [770, 560], "size": [190, 70] }
+  ],
+  "connections": [
+    { "from": "staff", "to": "form", "label": "captura", "variant": "emphasis" },
+    { "from": "form", "to": "api", "label": "envía formulario", "variant": "emphasis" },
+    { "from": "auth", "to": "api", "label": "exige rol", "variant": "security", "fromSide": "right", "toSide": "left" },
+    { "from": "api", "to": "facade", "label": "taller validado" },
+    { "from": "facade", "to": "branches", "label": "crea la sucursal" },
+    { "from": "facade", "to": "audit", "label": "publica CREATE", "fromSide": "top", "toSide": "bottom" },
+    { "from": "facade", "to": "foto", "label": "guarda JPG, PNG o WebP", "fromSide": "bottom", "toSide": "top" },
+    { "from": "form", "to": "cp", "label": "pregunta el CP", "fromSide": "bottom", "toSide": "left" },
+    { "from": "cp", "to": "inegi", "label": "catálogo oficial" },
+    { "from": "inegi", "to": "form", "label": "devuelve opciones", "variant": "dashed", "fromSide": "top", "toSide": "bottom" },
+    { "from": "api", "to": "form", "label": "éxito o error", "variant": "dashed", "fromSide": "bottom", "toSide": "right" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Reglas operativas", "items": ["RFC con expresión regular de 12 o 13 caracteres", "Sin talleres repetidos por RFC ni por nombre", "Imagen obligatoria, máximo 15 MB"] },
+    { "dot": "emerald", "title": "Ubicación INEGI", "items": ["Entidad, municipio y localidad en cascada", "Clave de entidad de 01 a 32", "Búsqueda sin acentos ni mayúsculas"] },
+    { "dot": "rose", "title": "Patrones", "items": ["Facade concentra validación, imagen y alta", "Observer registra el alta sin acoplar el endpoint"] }
+  ]
+}

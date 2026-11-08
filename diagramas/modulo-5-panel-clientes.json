@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Módulo 5 - Panel de control de clientes",
+    "subtitle": "Consulta, edición y suspensión por sucursal con bitácora de cambios",
+    "output": "diagramas/modulo-5-panel-clientes.html",
+    "quality_profile": "showcase"
+  },
+  "components": [
+    { "id": "staff", "type": "external", "label": "Administrador / Recepción", "sublabel": "Usuario autorizado", "pos": [30, 320], "size": [180, 70] },
+    { "id": "panel", "type": "frontend", "label": "Panel de clientes", "sublabel": "Catálogo, buscador y filtros", "pos": [390, 320], "size": [200, 70] },
+    { "id": "auth", "type": "security", "label": "Autorización", "sublabel": "Rol y sucursal del token", "pos": [390, 130], "size": [200, 70] },
+    { "id": "api", "type": "backend", "label": "FastAPI", "sublabel": "GET, PUT y estado", "pos": [790, 320], "size": [180, 70] },
+    { "id": "filtro", "type": "backend", "label": "Filtros", "sublabel": "Texto y estado", "pos": [790, 560], "size": [180, 70] },
+    { "id": "facade", "type": "backend", "label": "Facade de clientes", "sublabel": "Lista, edita y suspende", "pos": [1170, 320], "size": [200, 70] },
+    { "id": "clients", "type": "database", "label": "Clientes", "sublabel": "Datos de contacto y domicilio", "pos": [1560, 320], "size": [180, 70] },
+    { "id": "estados", "type": "database", "label": "Estados", "sublabel": "Catálogo ACTIVO y SUSPENDIDO", "pos": [1560, 440], "size": [180, 70] },
+    { "id": "audit", "type": "database", "label": "Bitácora", "sublabel": "Fecha, actor y acción", "pos": [1560, 200], "size": [180, 70] }
+  ],
+  "connections": [
+    { "from": "staff", "to": "panel", "label": "consulta", "variant": "emphasis" },
+    { "from": "panel", "to": "api", "label": "solicita", "variant": "emphasis" },
+    { "from": "auth", "to": "api", "label": "exige rol", "variant": "security", "fromSide": "right", "toSide": "left" },
+    { "from": "api", "to": "filtro", "label": "texto y estado", "fromSide": "bottom", "toSide": "top" },
+    { "from": "filtro", "to": "facade", "label": "prepara la consulta", "fromSide": "right", "toSide": "bottom" },
+    { "from": "api", "to": "facade", "label": "cliente validado" },
+    { "from": "facade", "to": "clients", "label": "lee o actualiza" },
+    { "from": "facade", "to": "estados", "label": "suspende o reactiva", "fromSide": "bottom", "toSide": "top" },
+    { "from": "facade", "to": "audit", "label": "publica CREATE, UPDATE o STATUS_CHANGE", "fromSide": "top", "toSide": "bottom" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Alcance del panel", "items": ["Catálogo con buscador por nombre, correo o teléfono", "Filtro de activos y suspendidos", "Edición completa desde el diálogo"] },
+    { "dot": "emerald", "title": "Aislamiento", "items": ["Solo se ve la sucursal activa", "Un cliente de otra sucursal responde 404"] },
+    { "dot": "rose", "title": "Auditoría", "items": ["Cada cambio queda con actor y fecha", "Suspender no borra el registro"] }
+  ]
+}

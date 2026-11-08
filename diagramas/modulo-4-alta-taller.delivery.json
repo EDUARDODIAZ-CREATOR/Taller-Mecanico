@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "482813eb-d180-4597-822c-81629948d025",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "C:\\Users\\jedua\\Desktop\\Taller Mecanico\\diagramas\\modulo-4-alta-taller.json",
+  "output": "C:\\Users\\jedua\\Desktop\\Taller Mecanico\\diagramas\\modulo-4-alta-taller.html",
+  "specification": {
+    "sha256": "449a1a7ff95d5272e54e335f2ebd8440ef49ab52cde06de5780a6f3cefd958de",
+    "bytes": 3491
+  },
+  "artifact": {
+    "sha256": "1f212d24233b1e2487a4b2bca7d0605faaad1db62fe01ce70761ec472da8ce16",
+    "bytes": 765163
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "99af12b0-dd17-4aca-82d8-318b69b0cb0d",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "C:\\Users\\jedua\\Desktop\\Taller Mecanico\\diagramas\\modulo-5-panel-clientes.json",
+  "output": "C:\\Users\\jedua\\Desktop\\Taller Mecanico\\diagramas\\modulo-5-panel-clientes.html",
+  "specification": {
+    "sha256": "5b0ba195b52775731f771b4d8b8de10a3afd1838ea62c593f125d7bfa5817495",
+    "bytes": 3039
+  },
+  "artifact": {
+    "sha256": "c31be7acc9291e8edac5317dcc0c630cbf816db975982aceec6c4103dc4ed62f",
+    "bytes": 761593
+  }
+}

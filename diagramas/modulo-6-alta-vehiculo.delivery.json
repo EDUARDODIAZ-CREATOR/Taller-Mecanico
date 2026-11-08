@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "d008ca35-5920-47fd-aa65-0c3eb85c0cb2",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "C:\\Users\\jedua\\Desktop\\Taller Mecanico\\diagramas\\modulo-6-alta-vehiculo.json",
+  "output": "C:\\Users\\jedua\\Desktop\\Taller Mecanico\\diagramas\\modulo-6-alta-vehiculo.html",
+  "specification": {
+    "sha256": "3f29a28910a413c06b2a9ef4aba0a73eaa1c5f69900314ec10534c969ef68f1d",
+    "bytes": 3467
+  },
+  "artifact": {
+    "sha256": "bbfb8bb9eb545c02d3605d5631732983bbd0a41a2169ab5b2e7ac2dbe1bab4e9",
+    "bytes": 764994
+  }
+}

@@ -12,14 +12,30 @@ __pycache__/
 # Base de datos local
 backend/taller.db
 *.db
+*.sqlite
 *.sqlite3
+
+# Catalogo de codigos postales (13.7 MB, se descarga de SEPOMEX)
+backend/data/cpdescarga.txt
+
+# Imagenes de talleres
+backend/uploads/
 
 # Node / Vite
 frontend/node_modules/
 frontend/dist/
-frontend/.npm-cache/
+.npm-cache/
+.vite/
 frontend/.vite/
 *.tsbuildinfo
+
+# Logs locales
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 
 # Entorno
 .env
@@ -37,3 +53,11 @@ desktop.ini
 # Instaladores
 *.exe
 *.msi
+
+# Artefactos generados (archify, herramientas)
+.archify/
+.tools/
+
+# Diagramas: si se versionan, se ignoran solo los recibos pesados de evidencia
+diagramas/*.finalize.json
+diagramas/*.browser-check.json

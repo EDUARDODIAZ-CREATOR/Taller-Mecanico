@@ -1,0 +1,7 @@
+interface:
+  display_name: "Orquestador"
+  short_description: "Coordina cambios trazables del Taller Mecánico"
+  default_prompt: "Usa $orquestador para analizar y coordinar esta tarea dentro del repositorio."
+
+policy:
+  allow_implicit_invocation: true
