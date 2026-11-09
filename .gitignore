@@ -15,8 +15,8 @@ backend/taller.db
 *.sqlite
 *.sqlite3
 
-# Catalogo de codigos postales (13.7 MB, se descarga de SEPOMEX)
-backend/data/cpdescarga.txt
+# Catálogo SEPOMEX (incluido para exactitud en despliegue; desactualización aceptable)
+# backend/data/cpdescarga.txt
 
 # Imagenes de talleres
 backend/uploads/
@@ -54,9 +54,11 @@ desktop.ini
 *.exe
 *.msi
 
-# Artefactos generados (archify, herramientas)
+# Artefactos generados (archify, herramientas, análisis)
 .archify/
 .tools/
+.scannerwork/
+/pysonar
 
 # Diagramas: si se versionan, se ignoran solo los recibos pesados de evidencia
 diagramas/*.finalize.json

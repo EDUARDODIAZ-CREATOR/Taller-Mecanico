@@ -91,25 +91,32 @@ async function loadEntidades() {
   try { entidades.value = (await api.get('/geo/entidades')).data } catch { entidades.value = [] }
 }
 
-async function onEntidadChange(value: string) {
+function pickName(value: any): string {
+  if (typeof value === 'string') return value
+  return value?.name ?? ''
+}
+
+async function onEntidadChange(value: any) {
+  const name = pickName(value)
   form.value.municipio = ''
   form.value.localidad = ''
   municipios.value = []
   localidades.value = []
-  const ent = entidades.value.find((e) => e.name === value)
-  form.value.entidad_code = ent?.code || form.value.entidad_code
-  if (!value) return
+  const ent = entidades.value.find((e) => e.name === name)
+  form.value.entidad_code = ent?.code || ''
+  if (!name) return
   geoLoading.value = 'municipio'
-  try { municipios.value = (await api.get('/geo/municipios', { params: { entidad: value } })).data } catch { municipios.value = [] }
+  try { municipios.value = (await api.get('/geo/municipios', { params: { entidad: name } })).data } catch { municipios.value = [] }
   finally { geoLoading.value = '' }
 }
 
-async function onMunicipioChange(value: string) {
+async function onMunicipioChange(value: any) {
+  const name = pickName(value)
   form.value.localidad = ''
   localidades.value = []
-  if (!value) return
+  if (!name) return
   geoLoading.value = 'localidad'
-  try { localidades.value = (await api.get('/geo/localidades', { params: { entidad: form.value.entidad, municipio: value } })).data } catch { localidades.value = [] }
+  try { localidades.value = (await api.get('/geo/localidades', { params: { entidad: pickName(form.value.entidad), municipio: name } })).data } catch { localidades.value = [] }
   finally { geoLoading.value = '' }
 }
 
@@ -154,20 +161,27 @@ async function lookupPostalCode() {
     form.value.entidad = match.estado
     const entidad = entidades.value.find((e) => e.name === match.estado)
     form.value.entidad_code = entidad?.code || ''
-    form.value.municipio = match.municipio
+    form.value.municipio = match.municipio || ''
     await Promise.all([
-      (async () => { municipios.value = (await api.get('/geo/municipios', { params: { entidad: match.estado } })).data })(),
-      (async () => { localidades.value = (await api.get('/geo/localidades', { params: { entidad: match.estado, municipio: match.municipio } })).data })(),
+      (async () => { try { municipios.value = (await api.get('/geo/municipios', { params: { entidad: match.estado } })).data } catch { municipios.value = [] } })(),
+      (async () => { try { localidades.value = (await api.get('/geo/localidades', { params: { entidad: match.estado, municipio: match.municipio || match.estado } })).data } catch { localidades.value = [] } })(),
     ])
-    form.value.localidad = match.colonia
-    if (!form.value.localidad || !localidades.value.some((l) => l.name === match.colonia)) form.value.localidad = ''
+    form.value.localidad = match.colonia || ''
+    // Si hay catálogo (listas con datos) y múltiples coincidencias, permitir elegir; si no hay catálogo, conservar valores autocompletados/manuales.
+    if (localidades.value.length > 0 && data.count > 1 && !localidades.value.some((l) => l.name === match.colonia)) {
+      form.value.localidad = ''
+    }
+    if (municipios.value.length > 0 && form.value.municipio && !municipios.value.some((m) => m.name === match.municipio)) {
+      // conservar valor autocompletado aunque no esté en lista
+    }
+    const origen = data.source === 'external' ? 'una fuente externa' : 'el catálogo de Correos de México'
     postalInfo.value = data.count > 1
-      ? `El código postal ${data.postal_code} cubre ${data.count} localidades. Seleccione la correcta en el campo Localidad.`
-      : `Datos del código postal ${data.postal_code} aplicados desde el catálogo de Correos de México.`
+      ? `El código postal ${data.postal_code} cubre ${data.count} localidades (datos desde ${origen}). Verifique/seleccione la localidad y municipio correctos.`
+      : `Datos del código postal ${data.postal_code} aplicados desde ${origen}. Verifique municipio/localidad si es necesario.`
   } catch (e: any) {
     const digitado = form.value.postal_code.trim()
     const detalle = e.response?.data?.detail?.message
-    postalInfo.value = (detalle ? `${detalle}. ` : 'Ese código postal no existe en el catálogo. ') + `Revisó que haya escrito ${digitado.length === 5 ? 'cinco dígitos' : `${digitado.length} dígitos`}.`
+    postalInfo.value = (detalle ? `${detalle}. ` : 'No se encontró el código postal. ') + `Verifique los ${digitado.length} dígitos o capture la dirección manualmente.`
   } finally { looking.value = false }
 }
 
@@ -457,10 +471,10 @@ watch(() => form.value.postal_code, async (value, previous) => {
                       </v-select>
                     </v-col>
                     <v-col cols="12" md="6">
-                      <v-select v-model="form.municipio" label="Municipio *" :items="municipios" item-title="name" item-value="name" prepend-inner-icon="mdi-city" :disabled="!form.entidad" :loading="geoLoading === 'municipio'" hide-details="auto" class="mb-4" @update:model-value="onMunicipioChange" />
+                      <v-combobox v-model="form.municipio" label="Municipio *" :items="municipios" item-title="name" item-value="name" prepend-inner-icon="mdi-city" :disabled="!form.entidad" :loading="geoLoading === 'municipio'" hide-details="auto" class="mb-4" hint="Seleccione del catálogo o escríbalo manualmente" persistent-hint @update:model-value="onMunicipioChange" />
                     </v-col>
                     <v-col cols="12">
-                      <v-select v-model="form.localidad" label="Localidad *" :items="localidades" item-title="name" item-value="name" prepend-inner-icon="mdi-map-marker-radius-outline" :disabled="!form.municipio" :loading="geoLoading === 'localidad'" hide-details="auto" class="mb-4" />
+                      <v-combobox v-model="form.localidad" label="Localidad / Colonia *" :items="localidades" item-title="name" item-value="name" prepend-inner-icon="mdi-map-marker-radius-outline" :disabled="!form.municipio" :loading="geoLoading === 'localidad'" hide-details="auto" class="mb-4" hint="Seleccione del catálogo o escríbala manualmente" persistent-hint />
                     </v-col>
                   </v-row>
                   <v-alert v-if="postalInfo" type="info" variant="tonal" density="compact" class="mb-4" :icon="looking || searchingReverse ? 'mdi-loading' : 'mdi-information-outline'">{{ postalInfo }}</v-alert>

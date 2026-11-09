@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -287,17 +288,26 @@ def _key(value: str) -> str:
 POSTAL_COLUMNS = "cp TEXT NOT NULL, colonia TEXT NOT NULL, tipo_asentamiento TEXT, municipio TEXT NOT NULL, estado TEXT NOT NULL, ciudad TEXT, colonia_key TEXT NOT NULL, municipio_key TEXT NOT NULL, estado_key TEXT NOT NULL, PRIMARY KEY (cp, colonia)"
 
 
-def ensure_postal_catalog(con: sqlite3.Connection) -> bool:
-    """Catálogo Nacional de Códigos Postales (SEPOMEX). Se carga una sola vez."""
+def _ensure_postal_table(con: sqlite3.Connection) -> None:
     if _postal_table_exists(con):
-        current = {row["name"] for row in con.execute("PRAGMA table_info(codigos_postales)")}
-        if "colonia_key" in current and con.execute("SELECT COUNT(*) FROM codigos_postales").fetchone()[0] > 0:
-            return False
-        con.execute("DROP TABLE codigos_postales")
+        return
+    con.execute(f"CREATE TABLE codigos_postales ({POSTAL_COLUMNS})")
+    con.execute("CREATE INDEX IF NOT EXISTS postal_lookup ON codigos_postales(estado_key, municipio_key, colonia_key)")
+
+
+def ensure_postal_catalog(con: sqlite3.Connection) -> bool:
+    """Catálogo Nacional de Códigos Postales (SEPOMEX). Se carga una sola vez.
+    Si el archivo no existe (p. ej. despliegue sin cpdescarga.txt), crea la tabla
+    vacía para evitar errores 500 y permitir fallback/entrada manual."""
+    _ensure_postal_table(con)
+    current = {row["name"] for row in con.execute("PRAGMA table_info(codigos_postales)")}
+    if "colonia_key" in current and con.execute("SELECT COUNT(*) FROM codigos_postales").fetchone()[0] > 0:
+        return False
+    if not current or "colonia_key" not in current:
+        con.execute("DROP TABLE IF EXISTS codigos_postales")
+        _ensure_postal_table(con)
     if not POSTAL_CATALOG.exists():
         return False
-    con.execute(f"CREATE TABLE codigos_postales ({POSTAL_COLUMNS})")
-    con.execute("CREATE INDEX postal_lookup ON codigos_postales(estado_key, municipio_key, colonia_key)")
     rows = []
     seen = set()
     with POSTAL_CATALOG.open(encoding="latin-1") as handle:
@@ -822,11 +832,18 @@ def postal_code_lookup(postal_code: str, user: CurrentUser):
     postal_code = re.sub(r"\D", "", postal_code)
     if len(postal_code) != 5:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": "El código postal debe tener 5 dígitos"})
-    with db() as con:
-        rows = con.execute("SELECT colonia, tipo_asentamiento, municipio, estado, ciudad FROM codigos_postales WHERE cp = ? ORDER BY colonia", (postal_code,)).fetchall()
-    if not rows:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"message": "El código postal no existe en el catálogo de Correos de México"})
-    return {"postal_code": postal_code, "matches": [dict(row) for row in rows], "count": len(rows)}
+    try:
+        with db() as con:
+            rows = con.execute("SELECT colonia, tipo_asentamiento, municipio, estado, ciudad FROM codigos_postales WHERE cp = ? ORDER BY colonia", (postal_code,)).fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    if rows:
+        return {"postal_code": postal_code, "matches": [dict(row) for row in rows], "count": len(rows)}
+    # Fallback externo gratuito cuando no hay catálogo local (p. ej. Render sin cpdescarga.txt).
+    ext = _external_postal_lookup(postal_code)
+    if not ext:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"message": "El código postal no existe en el catálogo disponible"})
+    return {"postal_code": postal_code, "matches": ext, "count": len(ext), "source": "external"}
 
 
 @app.get("/postal-codes")
@@ -838,8 +855,11 @@ def postal_code_search(user: CurrentUser, neighborhood: str | None = None, munic
             params.append(_key(value))
     if not clauses:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": "Indique colonia, municipio o estado"})
-    with db() as con:
-        rows = con.execute(f"SELECT cp, colonia, tipo_asentamiento, municipio, estado, ciudad FROM codigos_postales WHERE {' AND '.join(clauses)} ORDER BY cp LIMIT 50", params).fetchall()
+    try:
+        with db() as con:
+            rows = con.execute(f"SELECT cp, colonia, tipo_asentamiento, municipio, estado, ciudad FROM codigos_postales WHERE {' AND '.join(clauses)} ORDER BY cp LIMIT 50", params).fetchall()
+    except sqlite3.OperationalError:
+        rows = []
     return {"matches": [dict(row) for row in rows], "count": len(rows)}
 
 
@@ -854,25 +874,87 @@ INEGI_ENTIDADES = {
     "Veracruz de Ignacio de la Llave": "30", "Yucatán": "31", "Zacatecas": "32",
 }
 
+_STATE_ALIASES = {
+    "distrito federal": "Ciudad de México",
+    "ciudad de mexico": "Ciudad de México",
+    "coahuila": "Coahuila de Zaragoza",
+    "michoacan": "Michoacán de Ocampo",
+    "michoacan de ocampo": "Michoacán de Ocampo",
+    "nuevo leon": "Nuevo León",
+    "queretaro": "Querétaro",
+    "san luis potosi": "San Luis Potosí",
+    "veracruz": "Veracruz de Ignacio de la Llave",
+    "yucatan": "Yucatán",
+    "mexico": "México",
+    "estado de mexico": "México",
+}
+
+
+def _normalize_estado(name: str | None) -> str:
+    if not name:
+        return ""
+    clean = " ".join(str(name).strip().split())
+    return _STATE_ALIASES.get(_key(clean), clean)
+
+
+def _external_postal_lookup(postal_code: str) -> list[dict]:
+    """Fallback a API pública gratuita (Zippopotam.us) cuando no hay catálogo local."""
+    try:
+        resp = httpx.get(f"https://api.zippopotam.us/mx/{postal_code}", timeout=8.0)
+        if resp.status_code != 200:
+            return []
+        data = resp.json()
+        estado = _normalize_estado(data.get("state") or data.get("state abbreviation"))
+        places = data.get("places") or []
+        matches = []
+        for place in places:
+            colonia = " ".join(str(place.get("place name") or "").strip().split())
+            if not colonia:
+                continue
+            # Zippopotam no expone municipio SEPOMEX; se usa estado como fallback funcional.
+            municipio = estado or colonia
+            matches.append({
+                "colonia": colonia,
+                "tipo_asentamiento": None,
+                "municipio": municipio,
+                "estado": estado,
+                "ciudad": estado,
+            })
+        return matches
+    except Exception:
+        return []
+
 
 @app.get("/geo/entidades")
 def geo_entidades(user: CurrentUser):
-    with db() as con:
-        rows = con.execute("SELECT DISTINCT estado FROM codigos_postales ORDER BY estado").fetchall()
-    return [{"name": r[0], "code": INEGI_ENTIDADES.get(r[0])} for r in rows]
+    try:
+        with db() as con:
+            rows = con.execute("SELECT DISTINCT estado FROM codigos_postales ORDER BY estado").fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    if rows:
+        return [{"name": r[0], "code": INEGI_ENTIDADES.get(r[0])} for r in rows]
+    # Fallback sin catálogo SEPOMEX (p. ej. cpdescarga.txt no desplegado): usa INEGI.
+    return [{"name": name, "code": code} for name, code in sorted(INEGI_ENTIDADES.items())]
 
 
 @app.get("/geo/municipios")
 def geo_municipios(user: CurrentUser, entidad: str = Query(...)):
-    with db() as con:
-        rows = con.execute("SELECT DISTINCT municipio FROM codigos_postales WHERE estado_key = ? ORDER BY municipio", (_key(entidad),)).fetchall()
+    try:
+        with db() as con:
+            rows = con.execute("SELECT DISTINCT municipio FROM codigos_postales WHERE estado_key = ? ORDER BY municipio", (_key(entidad),)).fetchall()
+    except sqlite3.OperationalError:
+        rows = []
     return [{"name": r[0]} for r in rows]
 
 
 @app.get("/geo/localidades")
 def geo_localidades(user: CurrentUser, entidad: str = Query(...), municipio: str = Query(...)):
-    with db() as con:
-        rows = con.execute("SELECT DISTINCT colonia FROM codigos_postales WHERE estado_key = ? AND municipio_key = ? ORDER BY colonia", (_key(entidad), _key(municipio))).fetchall()
+    try:
+        with db() as con:
+            rows = con.execute("SELECT DISTINCT colonia FROM codigos_postales WHERE estado_key = ? AND municipio_key = ? ORDER BY colonia", (_key(entidad), _key(municipio))).fetchall()
+    except sqlite3.OperationalError:
+        rows = []
     return [{"name": r[0]} for r in rows]
 
 
