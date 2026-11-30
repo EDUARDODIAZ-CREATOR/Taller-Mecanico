@@ -14,6 +14,8 @@ createApp(App).use(createVuetify({
   theme: {
     defaultTheme,
     themes,
+    // Debe coincidir con el nonce de la CSP en _headers / vite.config.ts.
+    cspNonce: 'taller-mecanico-csp',
   },
   defaults: {
     VCard: { rounded: 'lg' },

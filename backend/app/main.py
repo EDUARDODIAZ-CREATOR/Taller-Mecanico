@@ -204,7 +204,9 @@ async def security_headers(request: Request, call_next):
         "Content-Security-Policy",
         "default-src 'self'; "
         "script-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; "
-        "style-src 'self' https://cdn.jsdelivr.net 'unsafe-inline'; "
+        "style-src 'self' https://cdn.jsdelivr.net; "
+        "style-src-elem 'self' https://cdn.jsdelivr.net; "
+        "style-src-attr 'unsafe-inline'; "
         "img-src 'self' data: https://cdn.jsdelivr.net; "
         "font-src 'self' data: https://cdn.jsdelivr.net; "
         "connect-src 'self'; "

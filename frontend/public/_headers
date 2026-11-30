@@ -1,5 +1,5 @@
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://taller-mecanico-backend-eijv.onrender.com http://127.0.0.1:8000 http://localhost:8000; font-src 'self' data:; connect-src 'self' https://taller-mecanico-backend-eijv.onrender.com http://127.0.0.1:8000 http://localhost:8000; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'nonce-taller-mecanico-csp'; style-src-elem 'self' 'nonce-taller-mecanico-csp'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob: https://taller-mecanico-backend-eijv.onrender.com http://127.0.0.1:8000 http://localhost:8000; font-src 'self' data:; connect-src 'self' https://taller-mecanico-backend-eijv.onrender.com http://127.0.0.1:8000 http://localhost:8000; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'
   X-Frame-Options: SAMEORIGIN
   X-Content-Type-Options: nosniff
   Strict-Transport-Security: max-age=31536000; includeSubDomains
