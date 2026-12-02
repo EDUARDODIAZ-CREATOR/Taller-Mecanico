@@ -32,12 +32,51 @@ vehicle_facade = VehicleFacade([vehicles.VehicleAuditObserver()])
 BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = BASE_DIR / "taller.db"
 DEFAULT_JWT_SECRET = "cambiar-esta-clave-en-produccion"
+JWT_SECRET_FILE = BASE_DIR / ".jwt_secret"
 ENVIRONMENT = os.getenv("APP_ENV", os.getenv("ENVIRONMENT", "development")).strip().lower()
 IS_RENDER = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
 IS_PRODUCTION = ENVIRONMENT in {"production", "prod"} or IS_RENDER
-JWT_SECRET = os.getenv("TALLER_JWT_SECRET", DEFAULT_JWT_SECRET)
-if IS_PRODUCTION and (JWT_SECRET == DEFAULT_JWT_SECRET or len(JWT_SECRET) < 32):
-    raise RuntimeError("TALLER_JWT_SECRET debe definirse con al menos 32 caracteres en producción")
+
+
+def _resolve_jwt_secret() -> str:
+    """Devuelve el secreto de firma, generando uno local si falta en producción.
+
+    TEMPORAL: permite arrancar en Render sin configurar TALLER_JWT_SECRET.
+    En cuanto se defina un secreto válido por entorno, éste tiene prioridad.
+    El archivo .jwt_secret está ignorado por git; en un disco efímero se
+    regenera en cada despliegue y los tokens previos dejan de ser válidos.
+    """
+    configured = (os.getenv("TALLER_JWT_SECRET") or "").strip()
+    if configured and configured != DEFAULT_JWT_SECRET and len(configured) >= 32:
+        return configured
+    if not IS_PRODUCTION:
+        return configured or DEFAULT_JWT_SECRET
+    for _ in range(3):
+        try:
+            saved = JWT_SECRET_FILE.read_text(encoding="utf-8").strip()
+            if len(saved) >= 32:
+                return saved
+            JWT_SECRET_FILE.unlink(missing_ok=True)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            break
+        generated = secrets.token_urlsafe(48)
+        try:
+            descriptor = os.open(JWT_SECRET_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            continue
+        except OSError:
+            break
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(generated)
+        print("WARNING: TALLER_JWT_SECRET no configurado; se generó uno temporal en .jwt_secret", flush=True)
+        return generated
+    print("WARNING: no se pudo persistir .jwt_secret; se usará un secreto temporal en memoria", flush=True)
+    return secrets.token_urlsafe(48)
+
+
+JWT_SECRET = _resolve_jwt_secret()
 TOKEN_MINUTES = 60
 # La documentación se conserva disponible, pero por defecto sólo en desarrollo.
 DOCS_ENABLED = os.getenv("DOCS_ENABLED", "1" if not IS_PRODUCTION else "0").strip() == "1"
