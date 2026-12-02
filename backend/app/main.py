@@ -6,6 +6,8 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
+import time
 import unicodedata
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -15,7 +17,7 @@ from typing import Annotated, Literal
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validator
 from app.client_registration import AuditLogObserver, ClientRegistrationFacade, ClientRegistrationInput, ClientStatusChange, ClientUpdate
 from app import accounts, vehicles, workshops
@@ -29,9 +31,18 @@ vehicle_facade = VehicleFacade([vehicles.VehicleAuditObserver()])
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = BASE_DIR / "taller.db"
-JWT_SECRET = os.getenv("TALLER_JWT_SECRET", "cambiar-esta-clave-en-produccion")
+DEFAULT_JWT_SECRET = "cambiar-esta-clave-en-produccion"
+ENVIRONMENT = os.getenv("APP_ENV", os.getenv("ENVIRONMENT", "development")).strip().lower()
+IS_RENDER = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
+IS_PRODUCTION = ENVIRONMENT in {"production", "prod"} or IS_RENDER
+JWT_SECRET = os.getenv("TALLER_JWT_SECRET", DEFAULT_JWT_SECRET)
+if IS_PRODUCTION and (JWT_SECRET == DEFAULT_JWT_SECRET or len(JWT_SECRET) < 32):
+    raise RuntimeError("TALLER_JWT_SECRET debe definirse con al menos 32 caracteres en producción")
 TOKEN_MINUTES = 60
+# La documentación se conserva disponible, pero por defecto sólo en desarrollo.
+DOCS_ENABLED = os.getenv("DOCS_ENABLED", "1" if not IS_PRODUCTION else "0").strip() == "1"
 SEED_ROLES = ("ADMINISTRADOR", "RECEPCIONISTA", "TECNICO_CONSULTOR", "CLIENTE", "SISTEMA")
+UPLOAD_ROOT = (BASE_DIR / "uploads").resolve()
 
 
 @contextmanager
@@ -114,6 +125,74 @@ def normalize_person_name(value: str) -> str:
     return value.title()
 
 
+def parse_form_json(raw: str) -> dict:
+    """Convierte el campo `data` de los formularios multipart en un objeto JSON."""
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": "Los datos del formulario no contienen un JSON válido"})
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": "Los datos del formulario deben ser un objeto JSON"})
+    return payload
+
+
+def remove_upload(public_path: str | None) -> None:
+    """Borra un archivo de uploads/ a partir de su ruta pública, sin salir del directorio."""
+    if not public_path or not public_path.startswith("/uploads/"):
+        return
+    target = (UPLOAD_ROOT / public_path[len("/uploads/"):]).resolve()
+    if UPLOAD_ROOT not in target.parents or not target.is_file():
+        return
+    try:
+        target.unlink()
+    except OSError:
+        pass
+
+
+_RATE_LIMIT_LOCK = threading.Lock()
+_RATE_LIMIT_HITS: dict[tuple[str, str], list[float]] = {}
+
+
+def _rate_limit_key(request: Request, scope: str) -> tuple[str, str]:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    client = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "desconocido")
+    return scope, client
+
+
+def _recent_rate_limit_hits(key: tuple[str, str], window_seconds: int) -> list[float]:
+    current = time.monotonic()
+    hits = [stamp for stamp in _RATE_LIMIT_HITS.get(key, []) if current - stamp < window_seconds]
+    if hits:
+        _RATE_LIMIT_HITS[key] = hits
+    else:
+        _RATE_LIMIT_HITS.pop(key, None)
+    return hits
+
+
+def enforce_rate_limit(request: Request, scope: str, limit: int, window_seconds: int) -> None:
+    key = _rate_limit_key(request, scope)
+    with _RATE_LIMIT_LOCK:
+        if len(_recent_rate_limit_hits(key, window_seconds)) >= limit:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={"message": "Demasiados intentos. Intente de nuevo más tarde."},
+                headers={"Retry-After": str(window_seconds)},
+            )
+
+
+def register_rate_limit_hit(request: Request, scope: str, window_seconds: int) -> None:
+    key = _rate_limit_key(request, scope)
+    with _RATE_LIMIT_LOCK:
+        _recent_rate_limit_hits(key, window_seconds)
+        _RATE_LIMIT_HITS.setdefault(key, []).append(time.monotonic())
+
+
+def clear_rate_limit(request: Request, scope: str) -> None:
+    key = _rate_limit_key(request, scope)
+    with _RATE_LIMIT_LOCK:
+        _RATE_LIMIT_HITS.pop(key, None)
+
+
 class LoginInput(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
@@ -187,10 +266,10 @@ class UserUpdate(BaseModel):
 app = FastAPI(
     title="Taller Mecánico API",
     version="0.1.0",
-    description="API del sistema Taller Mecánico. Documentación interactiva disponible en desarrollo y producción.",
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url="/openapi.json",
+    description="API del sistema Taller Mecánico. La documentación interactiva se habilita con DOCS_ENABLED=1.",
+    docs_url="/docs" if DOCS_ENABLED else None,
+    redoc_url="/redoc" if DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if DOCS_ENABLED else None,
 )
 _cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=_cors_origins, allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
@@ -503,6 +582,30 @@ def ensure_accounts_schema(con: sqlite3.Connection):
     con.execute("CREATE INDEX IF NOT EXISTS password_requests_email ON password_requests(email)")
 
 
+def ensure_bootstrap_admin(con: sqlite3.Connection) -> None:
+    """Permite inicializar una instalación nueva sin cuentas de demostración.
+
+    Sólo actúa si no existe ningún ADMINISTRADOR y si se definieron credenciales
+    explícitas por entorno; nunca crea cuentas con contraseñas conocidas.
+    """
+    email = os.getenv("BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
+    password = os.getenv("BOOTSTRAP_ADMIN_PASSWORD", "")
+    if not email or len(password) < 12:
+        return
+    if con.execute("SELECT 1 FROM users WHERE role = 'ADMINISTRADOR'").fetchone():
+        return
+    if con.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+        return
+    branch = con.execute("SELECT id FROM branches WHERE active = 1 ORDER BY id LIMIT 1").fetchone()
+    if not branch:
+        return
+    cursor = con.execute(
+        "INSERT INTO users (email, full_name, password_hash, role) VALUES (?, ?, ?, 'ADMINISTRADOR')",
+        (email, "Administrador Inicial", hash_password(password)),
+    )
+    con.execute("INSERT OR IGNORE INTO user_branches (user_id, branch_id) VALUES (?, ?)", (cursor.lastrowid, branch["id"]))
+
+
 def init_db():
     migrate_schema()
     with db() as con:
@@ -527,7 +630,7 @@ def init_db():
         con.execute("UPDATE roles SET estado_id = (SELECT id FROM estados WHERE nombre = 'ACTIVO') WHERE estado_id IS NULL")
         con.execute("UPDATE roles SET description = COALESCE(description, '')")
         con.execute("UPDATE roles SET actualizado_at = COALESCE(actualizado_at, created_at)")
-        if os.getenv("SEED_DEMO_USERS", "1") == "1":
+        if os.getenv("SEED_DEMO_USERS", "0") == "1":
             users = [
                 ("admin@taller.com", "Administrador General", "Admin123!", "ADMINISTRADOR", (1, 2)),
                 ("recepcion@taller.com", "Recepción Matriz", "Recepcion123!", "RECEPCIONISTA", (1,)),
@@ -540,6 +643,7 @@ def init_db():
                     cursor = con.execute("INSERT INTO users (email, full_name, password_hash, role) VALUES (?, ?, ?, ?)", (email, name, hash_password(password), role))
                     for branch_id in ids:
                         con.execute("INSERT INTO user_branches (user_id, branch_id) VALUES (?, ?)", (cursor.lastrowid, branch_id))
+        ensure_bootstrap_admin(con)
     ensure_role_rename_cascade()
     ensure_vehicles_nullable_client()
 
@@ -557,7 +661,11 @@ def current_user(request: Request) -> dict:
     with db() as con:
         user = con.execute("SELECT id, email, full_name, role, active FROM users WHERE id = ?", (claims["sub"],)).fetchone()
         authorized = con.execute("SELECT 1 FROM user_branches WHERE user_id = ? AND branch_id = ?", (claims["sub"], claims["branch_id"])).fetchone()
-    if not user or not user["active"] or not authorized:
+        role_active = con.execute(
+            "SELECT 1 FROM roles WHERE name = ? AND eliminado_at IS NULL AND estado_id = (SELECT id FROM estados WHERE nombre = 'ACTIVO')",
+            (user["role"],),
+        ).fetchone() if user else None
+    if not user or not user["active"] or not authorized or not role_active:
         raise HTTPException(status_code=401, detail="Sesión no autorizada")
     return {**dict(user), "branch_id": claims["branch_id"]}
 
@@ -577,7 +685,9 @@ StaffUser = Annotated[dict, Depends(require_roles("ADMINISTRADOR", "RECEPCIONIST
 AdminUser = Annotated[dict, Depends(require_roles("ADMINISTRADOR"))]
 
 @app.post("/auth/register", status_code=201)
-def register(data: accounts.PublicRegistration):
+def register(request: Request, data: accounts.PublicRegistration):
+    enforce_rate_limit(request, "register", limit=10, window_seconds=3600)
+    register_rate_limit_hit(request, "register", 3600)
     with db() as con:
         try:
             return accounts_facade.register_public_user(con, data)
@@ -588,14 +698,11 @@ def register(data: accounts.PublicRegistration):
 
 
 @app.post("/auth/password-recovery")
-def request_password_recovery(data: accounts.PasswordRecovery):
+def request_password_recovery(request: Request, data: accounts.PasswordRecovery):
+    enforce_rate_limit(request, "recovery", limit=10, window_seconds=900)
+    register_rate_limit_hit(request, "recovery", 900)
     with db() as con:
-        try:
-            return accounts_facade.request_password_recovery(con, str(data.email))
-        except LookupError:
-            return {"message": "Si la cuenta existe, un administrador la atenderá.", "status": "received"}
-        except ValueError as error:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"message": str(error.args[0])})
+        return accounts_facade.request_password_recovery(con, str(data.email))
 
 
 @app.get("/password-requests")
@@ -649,14 +756,13 @@ def detach_vehicle(client_id: int, vehicle_id: int, user: StaffUser):
 
 @app.post("/vehicles", status_code=201)
 async def create_vehicle(user: StaffUser, data: str = Form(...), photo: UploadFile | None = File(None), photos: list[UploadFile] | None = File(None)):
-    payload = json.loads(data)
+    payload = parse_form_json(data)
     try:
         parsed = VehicleCreate(**payload)
     except ValidationError as error:
         campos = [{"campo": " · ".join(str(p) for p in item["loc"]), "mensaje": item["msg"]} for item in error.errors()]
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": campos[0]["mensaje"], "errores": campos})
 
-    photo_path = None
     uploaded = []
     files = []
     if photo is not None and photo.filename:
@@ -665,38 +771,32 @@ async def create_vehicle(user: StaffUser, data: str = Form(...), photo: UploadFi
         for p in photos:
             if p is not None and p.filename:
                 files.append(p)
-    # keep only first to avoid duplicates if same file passed twice
-    for f in files:
-        if len(uploaded) >= 5:
-            break
+    for f in files[:5]:
         try:
-            path = vehicle_facade.store_photo(f, parsed.plate)
-            uploaded.append(path)
+            uploaded.append(vehicle_facade.store_photo(f, parsed.plate))
         except ValueError as error:
+            for path in uploaded:
+                remove_upload(path)
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": str(error)})
-    if uploaded:
-        photo_path = uploaded[0]
 
+    photo_path = uploaded[0] if uploaded else None
     with db() as con:
         try:
             result = vehicle_facade.create(con, parsed, user, photo_path, now())
-            if uploaded:
-                vid = result["id"]
-                for i, pth in enumerate(uploaded):
-                    try:
-                        con.execute("INSERT INTO vehicle_photos (vehicle_id, photo_path, sort_order, created_at) VALUES (?, ?, ?, ?)", (vid, pth, i, now()))
-                    except Exception:
-                        pass
-                try:
-                    photos_rows = con.execute("SELECT photo_path FROM vehicle_photos WHERE vehicle_id = ? ORDER BY sort_order, id", (vid,)).fetchall()
-                    result["photos"] = [pr["photo_path"] for pr in photos_rows]
-                except Exception:
-                    result["photos"] = uploaded
-            return result
         except KeyError as error:
+            for path in uploaded:
+                remove_upload(path)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error.args[0])
         except LookupError as error:
+            for path in uploaded:
+                remove_upload(path)
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"message": str(error.args[0])})
+        # La fachada ya registró la primera foto; aquí se agregan las restantes.
+        for order, path in enumerate(uploaded[1:], start=1):
+            con.execute("INSERT INTO vehicle_photos (vehicle_id, photo_path, sort_order, created_at) VALUES (?, ?, ?, ?)", (result["id"], path, order, now()))
+        rows = con.execute("SELECT photo_path FROM vehicle_photos WHERE vehicle_id = ? ORDER BY sort_order, id", (result["id"],)).fetchall()
+        result["photos"] = [row["photo_path"] for row in rows] or uploaded
+        return result
 
 
 @app.get("/vehicles")
@@ -707,12 +807,25 @@ def list_vehicles(user: StaffUser, client_id: int | None = None, search: str | N
 
 @app.put("/vehicles/{vehicle_id}")
 async def update_vehicle(vehicle_id: int, user: StaffUser, data: str = Form(...), photo: UploadFile | None = File(None), photos: list[UploadFile] | None = File(None), keep_photos: str = Form(None)):
-    payload = json.loads(data)
+    payload = parse_form_json(data)
     try:
         parsed = VehicleCreate(**payload)
     except ValidationError as error:
         campos = [{"campo": " · ".join(str(p) for p in item["loc"]), "mensaje": item["msg"]} for item in error.errors()]
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": campos[0]["mensaje"], "errores": campos})
+
+    keep_set = None
+    if keep_photos is not None:
+        try:
+            keep = json.loads(keep_photos)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": "La lista de fotografías conservadas no es válida"})
+        keep_set = set(keep) if isinstance(keep, list) else set()
+
+    with db() as con:
+        owned = con.execute("SELECT 1 FROM vehicles WHERE id = ? AND branch_id = ? AND eliminado_at IS NULL", (vehicle_id, user["branch_id"])).fetchone()
+    if not owned:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"message": "El vehículo no existe en la sucursal activa"})
 
     incoming = []
     if photos:
@@ -725,54 +838,48 @@ async def update_vehicle(vehicle_id: int, user: StaffUser, data: str = Form(...)
     added_paths = []
     for up in incoming[:5]:
         try:
-            pth = vehicle_facade.store_photo(up, parsed.plate)
-            added_paths.append(pth)
-            with db() as con:
-                try:
-                    exists = con.execute("SELECT 1 FROM vehicle_photos WHERE vehicle_id = ? AND photo_path = ?", (vehicle_id, pth)).fetchone()
-                    if not exists:
-                        ord = con.execute("SELECT COALESCE(MAX(sort_order), -1)+1 FROM vehicle_photos WHERE vehicle_id = ?", (vehicle_id,)).fetchone()[0]
-                        con.execute("INSERT INTO vehicle_photos (vehicle_id, photo_path, sort_order, created_at) VALUES (?, ?, ?, ?)", (vehicle_id, pth, ord, now()))
-                except Exception:
-                    pass
+            added_paths.append(vehicle_facade.store_photo(up, parsed.plate))
         except ValueError as error:
+            for path in added_paths:
+                remove_upload(path)
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": str(error)})
 
-    # Sincronizar fotos existentes: borrar las que no estén en keep_photos
-    if keep_photos is not None:
-        try:
-            keep = json.loads(keep_photos)
-            keep_set = set(keep) if isinstance(keep, list) else set()
-            with db() as con:
-                rows = con.execute("SELECT id, photo_path FROM vehicle_photos WHERE vehicle_id = ?", (vehicle_id,)).fetchall()
-                for r in rows:
-                    if r[1] not in keep_set and r[1] not in added_paths:
-                        try:
-                            con.execute("DELETE FROM vehicle_photos WHERE id = ?", (r[0],))
-                        except Exception:
-                            pass
-        except Exception:
-            pass
-
-    photo_path = added_paths[0] if added_paths else None
+    removed_paths = []
     with db() as con:
         try:
-            result = vehicle_facade.update(con, vehicle_id, parsed, user, photo_path, now())
-            # refrescar photos
-            try:
-                rows = con.execute("SELECT photo_path FROM vehicle_photos WHERE vehicle_id = ? ORDER BY sort_order, id", (vehicle_id,)).fetchall()
-                result["photos"] = [x[0] for x in rows]
-                if result["photos"]:
-                    result["photo_path"] = result["photos"][0]
-            except Exception:
-                pass
-            return result
+            for path in added_paths:
+                order = con.execute("SELECT COALESCE(MAX(sort_order), -1)+1 FROM vehicle_photos WHERE vehicle_id = ?", (vehicle_id,)).fetchone()[0]
+                con.execute("INSERT INTO vehicle_photos (vehicle_id, photo_path, sort_order, created_at) VALUES (?, ?, ?, ?)", (vehicle_id, path, order, now()))
+            # Sincronizar fotos existentes: borrar las que no estén en keep_photos.
+            if keep_set is not None:
+                rows = con.execute("SELECT id, photo_path FROM vehicle_photos WHERE vehicle_id = ?", (vehicle_id,)).fetchall()
+                for row in rows:
+                    if row["photo_path"] not in keep_set and row["photo_path"] not in added_paths:
+                        con.execute("DELETE FROM vehicle_photos WHERE id = ?", (row["id"],))
+                        removed_paths.append(row["photo_path"])
+            result = vehicle_facade.update(con, vehicle_id, parsed, user, added_paths[0] if added_paths else None, now())
+            rows = con.execute("SELECT photo_path FROM vehicle_photos WHERE vehicle_id = ? ORDER BY sort_order, id", (vehicle_id,)).fetchall()
+            result["photos"] = [row["photo_path"] for row in rows]
+            main_photo = result["photos"][0] if result["photos"] else None
+            if result.get("photo_path") != main_photo:
+                con.execute("UPDATE vehicles SET photo_path = ? WHERE id = ?", (main_photo, vehicle_id))
+            result["photo_path"] = main_photo
         except KeyError as error:
+            for path in added_paths:
+                remove_upload(path)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=error.args[0])
         except LookupError as error:
+            for path in added_paths:
+                remove_upload(path)
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"message": str(error.args[0])})
         except ValueError as error:
+            for path in added_paths:
+                remove_upload(path)
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": str(error)})
+    # El borrado en disco ocurre sólo después de confirmar la transacción.
+    for path in removed_paths:
+        remove_upload(path)
+    return result
 
 
 @app.put("/vehicles/{vehicle_id}/estado")
@@ -786,12 +893,34 @@ def change_vehicle_status(vehicle_id: int, data: VehicleStatusChange, user: Staf
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": str(error)})
 
 
-app.mount("/uploads", StaticFiles(directory=workshops.PHOTO_DIR.parent, check_dir=False), name="uploads")
+@app.get("/uploads/{path:path}")
+def serve_upload(path: str, request: Request, token: str | None = Query(default=None)):
+    """Sirve las imágenes sólo a usuarios autenticados, con token por cabecera o query."""
+    raw_token = token or ""
+    if not raw_token:
+        auth = request.headers.get("Authorization", "")
+        raw_token = auth[7:] if auth.startswith("Bearer ") else ""
+    if not raw_token:
+        raise HTTPException(status_code=401, detail="Debe iniciar sesión")
+    claims = read_token(raw_token)
+    with db() as con:
+        user = con.execute("SELECT id, role, active FROM users WHERE id = ?", (claims["sub"],)).fetchone()
+        authorized = con.execute("SELECT 1 FROM user_branches WHERE user_id = ? AND branch_id = ?", (claims["sub"], claims["branch_id"])).fetchone()
+        role_active = con.execute(
+            "SELECT 1 FROM roles WHERE name = ? AND eliminado_at IS NULL AND estado_id = (SELECT id FROM estados WHERE nombre = 'ACTIVO')",
+            (user["role"],),
+        ).fetchone() if user else None
+    if not user or not user["active"] or not authorized or not role_active:
+        raise HTTPException(status_code=401, detail="Sesión no autorizada")
+    target = (UPLOAD_ROOT / path).resolve()
+    if UPLOAD_ROOT not in target.parents or not target.is_file():
+        raise HTTPException(status_code=404, detail="Archivo no encontrado")
+    return FileResponse(target, headers={"Cache-Control": "private, max-age=300"})
 
 
 @app.post("/workshops", status_code=201)
 async def create_workshop(user: StaffUser, data: str = Form(...), photo: UploadFile | None = File(None)):
-    payload = json.loads(data)
+    payload = parse_form_json(data)
     try:
         parsed = WorkshopCreate(**payload)
     except ValidationError as error:
@@ -801,7 +930,6 @@ async def create_workshop(user: StaffUser, data: str = Form(...), photo: UploadF
             campos.append({"campo": ubicacion, "mensaje": item["msg"]})
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": campos[0]["mensaje"], "errores": campos})
 
-    photo_path = None
     if photo is None or not photo.filename:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": "La foto del taller es obligatoria"})
     try:
@@ -813,13 +941,14 @@ async def create_workshop(user: StaffUser, data: str = Form(...), photo: UploadF
         try:
             return workshop_facade.create(con, parsed, user, photo_path, now())
         except KeyError as error:
+            remove_upload(photo_path)
             conflict = error.args[0]
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict)
 
 
 @app.put("/workshops/{branch_id}")
 async def update_workshop(branch_id: int, user: StaffUser, data: str = Form(...), photo: UploadFile | None = File(None)):
-    payload = json.loads(data)
+    payload = parse_form_json(data)
     try:
         parsed = WorkshopCreate(**payload)
     except ValidationError as error:
@@ -828,6 +957,18 @@ async def update_workshop(branch_id: int, user: StaffUser, data: str = Form(...)
             ubicacion = " · ".join(str(part) for part in item["loc"]) or "formulario"
             campos.append({"campo": ubicacion, "mensaje": item["msg"]})
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": campos[0]["mensaje"], "errores": campos})
+
+    with db() as con:
+        branch = con.execute("SELECT photo_path FROM branches WHERE id = ?", (branch_id,)).fetchone()
+        allowed = con.execute(
+            "SELECT 1 FROM user_branches ub JOIN branches b ON b.id = ub.branch_id WHERE ub.user_id = ? AND ub.branch_id = ? AND b.active = 1",
+            (user["id"], branch_id),
+        ).fetchone()
+    if not branch:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"message": "El taller no existe"})
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"message": "No tiene permiso para editar esta sucursal"})
+    old_photo_path = branch["photo_path"]
 
     photo_path = None
     if photo is not None and photo.filename:
@@ -838,12 +979,17 @@ async def update_workshop(branch_id: int, user: StaffUser, data: str = Form(...)
 
     with db() as con:
         try:
-            return workshop_facade.update(con, branch_id, parsed, user, photo_path, now())
+            result = workshop_facade.update(con, branch_id, parsed, user, photo_path, now())
         except KeyError as error:
+            remove_upload(photo_path)
             conflict = error.args[0]
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict)
         except LookupError as error:
+            remove_upload(photo_path)
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"message": str(error.args[0])})
+    if photo_path and old_photo_path and old_photo_path != photo_path:
+        remove_upload(old_photo_path)
+    return result
 
 
 @app.get("/public/workshops")
@@ -993,16 +1139,23 @@ def geo_localidades(user: CurrentUser, entidad: str = Query(...), municipio: str
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    try:
+        with db() as con:
+            con.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+    except sqlite3.Error:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail={"status": "error", "database": "unavailable"})
+    return {"status": "ok", "database": "ok"}
 
 
 accounts_facade = AccountsFacade([accounts.AuditLogObserver()], hash_password, verify_password)
 
 
 @app.post("/auth/login")
-def login(data: LoginInput):
+def login(request: Request, data: LoginInput):
+    enforce_rate_limit(request, "login", limit=10, window_seconds=300)
+    email = str(data.email).lower()
     with db() as con:
-        user = con.execute("SELECT * FROM users WHERE email = ?", (str(data.email).lower(),)).fetchone()
+        user = con.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
         allowed = user and con.execute("SELECT 1 FROM user_branches WHERE user_id = ? AND branch_id = ?", (user["id"], data.branch_id)).fetchone()
         branch = con.execute("SELECT name FROM branches WHERE id = ? AND active = 1", (data.branch_id,)).fetchone()
         # Un rol suspendido o dado de baja bloquea el acceso de todos sus usuarios.
@@ -1010,8 +1163,23 @@ def login(data: LoginInput):
             "SELECT 1 FROM roles WHERE name = ? AND eliminado_at IS NULL AND estado_id = ?",
             (user["role"], accounts_facade.state_id(con, "ACTIVO")),
         ).fetchone()
-    if not user or not user["active"] or not allowed or not branch or not role_ok or not verify_password(data.password, user["password_hash"]):
+        temp = con.execute(
+            "SELECT temp_expires_at FROM password_requests WHERE email = ? AND temp_expires_at IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (email,),
+        ).fetchone()
+    temp_expired = False
+    if temp and temp["temp_expires_at"]:
+        try:
+            expires = datetime.fromisoformat(temp["temp_expires_at"])
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=UTC)
+            temp_expired = expires < datetime.now(UTC)
+        except (TypeError, ValueError):
+            temp_expired = True
+    if not user or not user["active"] or not allowed or not branch or not role_ok or temp_expired or not verify_password(data.password, user["password_hash"]):
+        register_rate_limit_hit(request, "login", 300)
         raise HTTPException(status_code=401, detail="Credenciales o sucursal inválidas")
+    clear_rate_limit(request, "login")
     token = create_token(user["id"], data.branch_id, user["role"])
     return {"access_token": token, "user": {"id": user["id"], "full_name": user["full_name"], "email": user["email"], "role": user["role"]}, "branch": {"id": data.branch_id, "name": branch["name"]}}
 
@@ -1044,8 +1212,12 @@ def roles_catalogo(user: AdminUser):
 
 @app.get("/roles/{name}/usuarios")
 def roles_usuarios(name: str, user: AdminUser):
+    try:
+        normalized = normalize_role_name(name)
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": str(error)})
     with db() as con:
-        return accounts_facade.role_users(con, normalize_role_name(name))
+        return accounts_facade.role_users(con, normalized)
 
 
 @app.post("/roles", status_code=201)
@@ -1070,13 +1242,19 @@ def change_role_status(data: accounts.RoleStatusChange, user: AdminUser):
 
 @app.put("/roles/{name}")
 def update_role(name: str, data: accounts.RoleUpdate, user: AdminUser):
+    try:
+        normalized = normalize_role_name(name)
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"message": str(error)})
     with db() as con:
         try:
-            return accounts_facade.update_role(con, normalize_role_name(name), data, user)
+            return accounts_facade.update_role(con, normalized, data, user)
         except KeyError as error:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"message": str(error.args[0])})
         except LookupError as error:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error.args[0]))
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"message": str(error.args[0])})
 
 
 @app.get("/estados")
@@ -1136,6 +1314,8 @@ def reset_password(data: PasswordReset, user: AdminUser):
         if not target:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No existe un usuario con ese correo")
         con.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(data.password), target["id"]))
+        # Una contraseña definitiva cancela cualquier caducidad de contraseña temporal.
+        con.execute("UPDATE password_requests SET temp_expires_at = NULL WHERE email = ?", (email,))
         con.execute("INSERT INTO audit_log (at, actor_id, action, entity, entity_id, branch_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?)", (now(), user["id"], "PASSWORD_RESET", "USER", target["id"], user["branch_id"], json.dumps({"email": email})))
     return {"message": f"Contraseña actualizada para {email}"}
 

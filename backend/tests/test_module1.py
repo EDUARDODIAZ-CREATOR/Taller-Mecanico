@@ -3,6 +3,7 @@
 Ejecutar desde backend: python -m unittest discover -s tests -v
 """
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient
 import app.main as main
+
+os.environ.setdefault("SEED_DEMO_USERS", "1")
 
 
 class ModuleOneTests(unittest.TestCase):

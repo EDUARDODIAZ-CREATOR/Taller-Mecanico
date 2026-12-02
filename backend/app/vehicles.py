@@ -14,6 +14,8 @@ import unicodedata
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.image_validation import read_image_upload
+
 MAX_PHOTO_BYTES = 15 * 1024 * 1024
 ALLOWED_PHOTO_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 VIN_PATTERN = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
@@ -142,16 +144,9 @@ class VehicleFacade:
         return {}
 
     def store_photo(self, upload, plate: str) -> str:
-        content_type = (upload.content_type or "").lower()
-        if content_type not in ALLOWED_PHOTO_TYPES:
-            raise ValueError("La imagen debe estar en formato JPG, PNG o WebP")
-        data = upload.file.read()
-        if len(data) > MAX_PHOTO_BYTES:
-            raise ValueError("La imagen supera el límite de 15 MB")
-        if not data:
-            raise ValueError("La imagen está vacía")
+        data, extension = read_image_upload(upload)
         PHOTO_DIR.mkdir(parents=True, exist_ok=True)
-        filename = f"{slugify(plate)[:40]}_{secrets.token_hex(8)}{ALLOWED_PHOTO_TYPES[content_type]}"
+        filename = f"{slugify(plate)[:40]}_{secrets.token_hex(8)}{extension}"
         (PHOTO_DIR / filename).write_bytes(data)
         return f"/uploads/vehiculos/{filename}"
 
@@ -359,14 +354,13 @@ class VehicleFacade:
         if data.vin != vehicle["vin"]:
             raise ValueError("El VIN no puede modificarse después de registrar el vehículo")
 
-        duplicate = self.find_duplicates(connection, branch_id, data.vin, data.plate, data.serial_number)
-        if duplicate:
-            # verificar que no sea el mismo registro
-            dup_row = connection.execute(f"SELECT id FROM vehicles WHERE branch_id = ? AND {duplicate['field']} = ?", (branch_id, getattr(data, duplicate['field']) if duplicate['field'] != 'número de serie' else data.serial_number)).fetchone()
-            # mejor verificar por id
-            check = connection.execute("SELECT id FROM vehicles WHERE branch_id = ? AND (vin=? OR plate=? OR serial_number=?) AND id != ?", (branch_id, data.vin, data.plate, data.serial_number, vehicle_id)).fetchone()
-            if check:
-                raise KeyError(duplicate)
+        for column, value, label in (("vin", data.vin, "VIN"), ("plate", data.plate, "placa"), ("serial_number", data.serial_number, "número de serie")):
+            row = connection.execute(
+                f"SELECT id, brand, model, plate FROM vehicles WHERE branch_id = ? AND {column} = ? AND eliminado_at IS NULL AND id != ?",
+                (branch_id, value, vehicle_id),
+            ).fetchone()
+            if row:
+                raise KeyError({"field": column, "message": f"Ya existe un vehículo registrado con ese {label} en la sucursal", "vehicle": dict(row)})
 
         if photo_path:
             connection.execute(
@@ -375,10 +369,6 @@ class VehicleFacade:
                 (data.plate, data.serial_number, data.brand, data.model, data.year,
                  data.version, data.color, data.mileage, photo_path, occurred_at, vehicle_id),
             )
-            try:
-                connection.execute("INSERT INTO vehicle_photos (vehicle_id, photo_path, sort_order, created_at) VALUES (?, ?, COALESCE((SELECT MAX(sort_order)+1 FROM vehicle_photos WHERE vehicle_id=?),0), ?)", (vehicle_id, photo_path, vehicle_id, occurred_at))
-            except Exception:
-                pass
         else:
             connection.execute(
                 """UPDATE vehicles SET plate=?, serial_number=?, brand=?, model=?, year=?, version=?, color=?, mileage=?, actualizado_at=?

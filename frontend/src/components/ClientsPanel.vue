@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { api, apiBaseUrl } from '../api'
+import { api, withAuthToken } from '../api'
 import { ClientRegistrationFactory, type ClientDraft } from '../factories/clientFactory'
 import PageHeader from './PageHeader.vue'
 import StatCard from './StatCard.vue'
@@ -81,8 +81,7 @@ const vehicleDetail = ref<Vehicle | null>(null)
 const editPayload = computed(() => ClientRegistrationFactory.create(editDraft.value))
 
 function imgUrl(p: string | null | undefined) {
-  if (!p) return ''
-  return p.startsWith('http') ? p : apiBaseUrl + p
+  return withAuthToken(p)
 }
 
 function vehiclePhoto(v: Vehicle | null | undefined) {

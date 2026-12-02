@@ -17,6 +17,12 @@ SUSPENDED_ROLE = "SUSPENDIDO"
 PENDING_REQUEST = "PENDIENTE"
 DELIVERED_REQUEST = "ENTREGADO"
 TEMP_PASSWORD_MINUTES = 60
+# Roles del sistema: no pueden renombrarse ni suspenderse porque gobiernan el acceso.
+PROTECTED_ROLES = {"ADMINISTRADOR", "CLIENTE"}
+RECOVERY_GENERIC_RESPONSE = {
+    "status": "received",
+    "message": "Si la cuenta existe, un administrador la atenderá.",
+}
 
 
 def normalize_text(value: str) -> str:
@@ -235,6 +241,8 @@ class AccountsFacade:
         row = connection.execute("SELECT name FROM roles WHERE name = ? AND eliminado_at IS NULL", (current,)).fetchone()
         if not row:
             raise LookupError(f"No existe el rol activo {current}")
+        if current in PROTECTED_ROLES and data.name != current:
+            raise ValueError(f"El rol {current} es del sistema y no puede renombrarse")
         if data.name != current and connection.execute("SELECT 1 FROM roles WHERE name = ?", (data.name,)).fetchone():
             raise KeyError(f"Ya existe un rol con el nombre {data.name}")
         stamp = utc_now()
@@ -247,8 +255,8 @@ class AccountsFacade:
         row = connection.execute("SELECT name FROM roles WHERE name = ? AND eliminado_at IS NULL", (data.name,)).fetchone()
         if not row:
             raise LookupError(f"No existe el rol activo {data.name}")
-        if data.name == "ADMINISTRADOR" and data.status == SUSPENDED_ROLE:
-            raise ValueError("El rol ADMINISTRADOR no puede suspenderse")
+        if data.name in PROTECTED_ROLES and data.status == SUSPENDED_ROLE:
+            raise ValueError(f"El rol {data.name} es del sistema y no puede suspenderse")
         stamp = utc_now()
         connection.execute("UPDATE roles SET estado_id = ?, actualizado_at = ? WHERE name = ?", (self.state_id(connection, data.status), stamp, data.name))
         self.publish(connection, "STATUS_CHANGE", "ROLE", None, actor, data.name, {"status": data.status})
@@ -272,14 +280,13 @@ class AccountsFacade:
     def request_password_recovery(self, connection: sqlite3.Connection, email: str) -> dict:
         email = email.lower()
         user = connection.execute("SELECT id, full_name FROM users WHERE email = ?", (email,)).fetchone()
-        if not user:
-            raise LookupError("No existe un usuario con ese correo")
-        pending = connection.execute("SELECT id FROM password_requests WHERE email = ? AND estado_id = (SELECT id FROM estados WHERE nombre = ?)", (email, PENDING_REQUEST)).fetchone()
-        if pending:
-            raise ValueError("Ya existe una solicitud pendiente para ese correo")
-        cursor = connection.execute("INSERT INTO password_requests (email, estado_id, requested_at) VALUES (?, ?, ?)", (email, self.state_id(connection, PENDING_REQUEST), utc_now()))
-        self.publish(connection, "REQUEST", "PASSWORD_REQUEST", cursor.lastrowid, None, user[1], {"email": email})
-        return {"id": cursor.lastrowid, "full_name": user[1]}
+        # Respuesta uniforme: no revela si la cuenta existe ni datos personales.
+        if user:
+            pending = connection.execute("SELECT id FROM password_requests WHERE email = ? AND estado_id = (SELECT id FROM estados WHERE nombre = ?)", (email, PENDING_REQUEST)).fetchone()
+            if not pending:
+                cursor = connection.execute("INSERT INTO password_requests (email, estado_id, requested_at) VALUES (?, ?, ?)", (email, self.state_id(connection, PENDING_REQUEST), utc_now()))
+                self.publish(connection, "REQUEST", "PASSWORD_REQUEST", cursor.lastrowid, None, user[1], {"email": email})
+        return dict(RECOVERY_GENERIC_RESPONSE)
 
     def list_password_requests(self, connection: sqlite3.Connection) -> list[dict]:
         rows = connection.execute(

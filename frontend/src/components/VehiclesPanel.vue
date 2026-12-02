@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { api, apiBaseUrl } from '../api'
+import { api, withAuthToken } from '../api'
 
 type Client = { id: number; full_name: string; primary_email: string | null; primary_phone: string | null }
 type Vehicle = {
@@ -319,8 +319,7 @@ function formatDate(value: string) {
 }
 
 function imgUrl(p: string) {
-  if (!p) return ''
-  return p.startsWith('http') ? p : apiBaseUrl + p
+  return withAuthToken(p)
 }
 
 onMounted(load)

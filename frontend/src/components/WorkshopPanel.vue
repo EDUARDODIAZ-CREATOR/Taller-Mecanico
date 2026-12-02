@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { api, apiBaseUrl } from '../api'
+import { api, withAuthToken } from '../api'
 
 type PostalMatch = { cp: string; colonia: string; tipo_asentamiento: string | null; municipio: string; estado: string; ciudad: string | null }
 type Workshop = {
@@ -63,8 +63,7 @@ const filtered = computed(() => {
 })
 
 function imgUrl(p: string | null | undefined) {
-  if (!p) return ''
-  return p.startsWith('http') ? p : apiBaseUrl + p
+  return withAuthToken(p)
 }
 
 function formatDate(value: string | null | undefined) {

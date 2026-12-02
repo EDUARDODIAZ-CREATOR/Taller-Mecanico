@@ -8,10 +8,13 @@ publicación del evento de auditoría.
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import unicodedata
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
+
+from app.image_validation import read_image_upload
 
 MAX_PHOTO_BYTES = 15 * 1024 * 1024
 ALLOWED_PHOTO_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
@@ -127,16 +130,9 @@ class WorkshopFacade:
         return {}
 
     def store_photo(self, upload, workshop_name: str) -> str:
-        content_type = (upload.content_type or "").lower()
-        if content_type not in ALLOWED_PHOTO_TYPES:
-            raise ValueError("La imagen debe estar en formato JPG, PNG o WebP")
-        data = upload.file.read()
-        if len(data) > MAX_PHOTO_BYTES:
-            raise ValueError("La imagen supera el límite de 15 MB")
-        if not data:
-            raise ValueError("La imagen está vacía")
+        data, extension = read_image_upload(upload)
         PHOTO_DIR.mkdir(parents=True, exist_ok=True)
-        filename = f"{slugify(workshop_name)[:60]}{ALLOWED_PHOTO_TYPES[content_type]}"
+        filename = f"{slugify(workshop_name)[:60]}_{secrets.token_hex(6)}{extension}"
         target = PHOTO_DIR / filename
         target.write_bytes(data)
         return f"/uploads/talleres/{filename}"
@@ -151,6 +147,9 @@ class WorkshopFacade:
             (data.name, data.rfc, str(data.email).lower(), data.street, data.exterior_number, data.postal_code, data.localidad, data.entidad, data.entidad_code, data.municipio, photo_path, occurred_at),
         )
         branch_id = cursor.lastrowid
+        # Quien crea el taller queda asignado para que la sucursal sea usable de inmediato.
+        if actor and actor.get("id"):
+            connection.execute("INSERT OR IGNORE INTO user_branches (user_id, branch_id) VALUES (?, ?)", (actor["id"], branch_id))
         row = connection.execute(f"SELECT {', '.join(WORKSHOP_COLUMNS)}, active FROM branches WHERE id = ?", (branch_id,)).fetchone()
         created = dict(row)
         self._publish(connection, "CREATE", branch_id, actor, data.name, {"rfc": data.rfc, "postal_code": data.postal_code, "photo": bool(photo_path)}, occurred_at)

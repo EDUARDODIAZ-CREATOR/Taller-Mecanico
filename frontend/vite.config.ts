@@ -16,6 +16,17 @@ const securityHeaders: Record<string, string> = {
 
 export default defineConfig({
   plugins: [vue(), vuetify({ autoImport: true })],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          vue: ['vue'],
+          vuetify: ['vuetify'],
+          vendor: ['axios'],
+        },
+      },
+    },
+  },
   server: {
     headers: securityHeaders,
   },

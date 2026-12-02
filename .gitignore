@@ -11,6 +11,7 @@ __pycache__/
 
 # Base de datos local
 backend/taller.db
+backend/backups/
 *.db
 *.sqlite
 *.sqlite3

@@ -1,10 +1,10 @@
 # Plan de desarrollo — Sistema para Taller Mecánico
 
-> Versión del plan: 1.2.0 · Actualizada: 2026-11-05
+> Versión del plan: 1.3.0 · Actualizada: 2026-12-02
 
 **Proyecto:** Control y gestión de talleres mecánicos  
 **Fase actual:** Módulo 6 — Alta de vehículos y asociación a cliente
-**Estado general:** Módulos 1 a 6 terminados; caso 8 de edición completa de vehículo validado funcionalmente, con VIN inmutable.
+**Estado general:** Módulos 1 a 6 terminados; la suspensión y reactivación de vehículos ya está implementada en backend y UI. La revisión de seguridad de diciembre de 2026 corrigió los hallazgos críticos y altos sin retirar funcionalidad.
 
 > **Nota sobre la numeración.** El plan original numeraba el módulo de vehículos como
 > «Módulo 3», pero a lo largo del desarrollo se agregaron el panel de cuentas y roles,
@@ -56,8 +56,8 @@
 | ✅ | Reglas | Sin roles repetidos | La clave primaria de `roles` lo impide y el backend responde 409. |
 | ✅ | Reglas | Sólo el administrador crea roles | Todos los endpoints del catálogo exigen rol ADMINISTRADOR (403 en el resto). |
 | ✅ | Reglas | Suspender y reactivar | `PUT /roles/estado` alterna ACTIVO y SUSPENDIDO sin perder el historial. |
-| ✅ | Reglas | Borrado lógico | `DELETE /roles/{nombre}` marca `eliminado_at`; el registro permanece en la base. |
-| ✅ | Reglas | Roles protegidos | ADMINISTRADOR y CLIENTE no se pueden suspender ni eliminar. Un rol con usuarios asignados tampoco. |
+| ✅ | Reglas | Borrado lógico | La tabla `roles` conserva `eliminado_at`; la API no expone `DELETE /roles/{nombre}`, de modo que los roles se suspenden o reactivan sin perder historial. |
+| ✅ | Reglas | Roles protegidos | ADMINISTRADOR y CLIENTE no pueden renombrarse ni suspenderse; un rol con usuarios asignados conserva su trazabilidad. |
 | ✅ | Interfaz | Panel de cuentas y roles | Navegación lateral, tarjetas de indicadores, catálogo con buscador y filtro de estado. |
 | ✅ | Interfaz | Usuarios por rol | Panel lateral con usuarios asignados y disponibles del rol seleccionado. |
 | ✅ | Interfaz | Botón crear rol | En la barra superior derecha, sólo visible para administradores. |
@@ -106,7 +106,7 @@ El **Módulo 6** está consolidado: alta, consulta, asociación a clientes y edi
 | Estado | Módulo | Alcance |
 |:---:|---|---|
 | ✅ | Módulo 6 | Alta, asociación y edición completa de vehículos. |
-| ⬜ | Módulo 7 | Panel de control de vehículos: suspensión, reactivación y filtros ampliados. |
+| ✅ | Módulo 7 | Panel de control de vehículos: suspensión y reactivación implementadas en backend y UI; filtros ampliados quedan como mejora futura. |
 | ⬜ | Módulo 8 | Órdenes de reparación y seguimiento de estados. |
 | ⬜ | Módulo 9 | Diagnósticos, refacciones e inventario. |
 | ⬜ | Módulo 10 | Portal de cliente, historial, reportes y auditoría ampliada. |
